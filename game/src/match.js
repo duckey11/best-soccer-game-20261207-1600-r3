@@ -66,6 +66,8 @@ function goalScored(G, teamIdx, scorer, minute) {
 }
 
 // The ball crossed a goal line. Work out goal, corner, goal kick or a post.
+// Which team defends which end flips at half time, so everything here is
+// worked out from the current attack directions, never hard-coded.
 export function checkGoalLine(G) {
   const b = G.ball;
   const p = G.pitch;
@@ -73,6 +75,12 @@ export function checkGoalLine(G) {
   const mouth = 58;
   const barZ = 42;
   if (b.owner) return;
+  // The team attacking left scores at the left line; the team attacking
+  // right scores at the right line.
+  const leftAttacker = G.attackDir[0] === -1 ? 0 : 1;
+  const rightAttacker = G.attackDir[0] === 1 ? 0 : 1;
+  const leftDefender = 1 - leftAttacker;
+  const rightDefender = 1 - rightAttacker;
   // Left line.
   if (b.x < p.x - 4) {
     if (Math.abs(b.y - cy) < mouth && b.z < barZ) {
@@ -81,11 +89,13 @@ export function checkGoalLine(G) {
         postClang(G, -1);
         return;
       }
-      goalScored(G, 1, b.lastTouchPlayer, matchMinute(G));
-    } else if (b.lastTouch === 0) {
-      G.setpieces.start(G, 'corner', 0, { x: p.x, y: b.y < cy ? p.y : p.y + p.h });
+      goalScored(G, leftAttacker, b.lastTouchPlayer, matchMinute(G));
+    } else if (b.lastTouch === leftDefender) {
+      // The defender put it behind their own goal: a corner for the attackers.
+      G.setpieces.start(G, 'corner', leftAttacker, { x: p.x, y: b.y < cy ? p.y : p.y + p.h });
     } else {
-      G.setpieces.start(G, 'goalkick', 1, { x: p.x + 60, y: cy });
+      // The attackers put it out: a goal kick for the defenders.
+      G.setpieces.start(G, 'goalkick', leftDefender, { x: p.x + 60, y: cy });
     }
     return;
   }
@@ -95,11 +105,11 @@ export function checkGoalLine(G) {
         postClang(G, 1);
         return;
       }
-      goalScored(G, 0, b.lastTouchPlayer, matchMinute(G));
-    } else if (b.lastTouch === 1) {
-      G.setpieces.start(G, 'corner', 1, { x: p.x + p.w, y: b.y < cy ? p.y : p.y + p.h });
+      goalScored(G, rightAttacker, b.lastTouchPlayer, matchMinute(G));
+    } else if (b.lastTouch === rightDefender) {
+      G.setpieces.start(G, 'corner', rightAttacker, { x: p.x + p.w, y: b.y < cy ? p.y : p.y + p.h });
     } else {
-      G.setpieces.start(G, 'goalkick', 0, { x: p.x + p.w - 60, y: cy });
+      G.setpieces.start(G, 'goalkick', rightDefender, { x: p.x + p.w - 60, y: cy });
     }
   }
 }
