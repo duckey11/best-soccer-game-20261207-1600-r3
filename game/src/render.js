@@ -228,7 +228,11 @@ function drawResult(ctx, G) {
   ctx.fillStyle = '#f8fafc';
   ctx.font = 'bold 30px sans-serif';
   ctx.fillText(`${G.teams[0].name}  ${m.score[0]} - ${m.score[1]}  ${G.teams[1].name}`, 640, 225);
-  if (winner >= 0) {
+  if (m.pens && m.pensWinner !== undefined && m.pensWinner >= 0) {
+    ctx.fillStyle = '#5eead4';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(`${G.teams[m.pensWinner].name} win on penalties ${m.pens.scored[0]} - ${m.pens.scored[1]}`, 640, 262);
+  } else if (winner >= 0) {
     ctx.fillStyle = '#5eead4';
     ctx.font = 'bold 20px sans-serif';
     ctx.fillText(`${G.teams[winner].name} lift the Stormharbour Cup`, 640, 262);

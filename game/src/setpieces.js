@@ -244,10 +244,8 @@ function resolvePenaltyKick(G, outcome) {
   const team = pens.team;
   pens.taken[team]++;
   if (outcome === 'goal') {
+    // A shootout goal counts in the shootout only, never in the match score.
     pens.scored[team]++;
-    G.match.score[team]++;
-    G.teams[team].goals++;
-    G.match.scorers.push({ team, name: pens.shooter.name, minute: 120 });
     G.goals.netShake = 1;
     G.crowd.roar(G, 1);
     G.crowd.startWave(G);
@@ -354,6 +352,7 @@ export function updatePenalties(G, dt) {
     const winner = pens.winner;
     G.mode = 'result';
     G.modeT = 0;
+    G.match.pensWinner = winner;
     G.commentary.say(G, `${G.teams[winner].name} win the shootout ${pens.scored[0]} - ${pens.scored[1]} and lift the Stormharbour Cup.`);
     G.sfx.whistle(3);
     G.match.motm = pens.shooters[winner][0] ? pens.shooters[winner][0].name : G.teams[winner].players[9].name;

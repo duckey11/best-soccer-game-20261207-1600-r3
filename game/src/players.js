@@ -44,7 +44,7 @@ function makePlayer(G, teamIdx, i, name, number, isBench) {
     x: 0, y: 0, vx: 0, vy: 0, facing: teamIdx === 0 ? 0 : Math.PI,
     baseX: 0, baseY: 0,
     speed: ROLES[i] === 'FW' ? 178 : ROLES[i] === 'MF' ? 170 : 164,
-    stamina: 100, slideT: 0, slipT: 0, runPhase: G.rng() * 6,
+    stamina: 100, slideT: 0, slipT: 0, slideCd: 0, pressT: 0, runPhase: G.rng() * 6,
     card: '', sentOff: false, onPitch: !isBench,
     aiTimer: G.rng() * 0.4, aiHold: null,
     pressure: 0,
@@ -264,8 +264,11 @@ function aiCarrier(G, p, dt) {
   const atk = G.attackDir[p.team];
   const goalX = atk > 0 ? G.pitch.x + G.pitch.w : G.pitch.x;
   const goalCy = G.pitch.y + G.pitch.h / 2;
-  // Shoot when close and the angle is there.
-  if (dist < 300 && Math.abs(p.y - goalCy) < 190 && G.rng() < 0.62) {
+  // Shoot when close and the angle is there. Round 2 still saw 36 shots a
+  // match: carriers reached the box almost every attack and shot at once.
+  // The gate is tighter and the trigger rarer, so a carrier in range more
+  // often passes or dribbles on instead of shooting on sight.
+  if (dist < 250 && Math.abs(p.y - goalCy) < 130 && G.rng() < 0.45) {
     const corner = G.rng() < 0.5 ? -1 : 1;
     playerShoot(G, p, 0.45 + G.rng() * 0.4, (G.rng() - 0.5) * 0.5, goalX, goalCy + corner * 38);
     return;
@@ -291,6 +294,23 @@ function aiKeeper(G, gk, dt) {
   // The keeper guards their OWN goal: the end opposite the way they attack.
   const lineX = atk > 0 ? p.x : p.x + p.w;
   const cy = p.y + p.h / 2;
+  // Holding the ball after a save: roll it out to a defender, quickly.
+  if (b.owner === gk) {
+    gk.holdT = (gk.holdT || 0) + dt;
+    if (gk.holdT > 0.7) {
+      gk.holdT = 0;
+      const mates = G.teams[gk.team].players.filter((m) => m.onPitch && !m.sentOff && (m.role === 'DF' || m.role === 'MF'));
+      const mate = mates[Math.floor(G.rng() * mates.length)];
+      if (mate) {
+        const ang = Math.atan2(mate.y - gk.y, mate.x - gk.x);
+        b.lastTouch = gk.team; b.lastTouchPlayer = gk;
+        kickBall(G, 430, ang, 0.4, 0);
+        G.sfx.kick(0.5);
+      }
+    }
+    return;
+  }
+  gk.holdT = 0;
   // Stand on the line between the ball and the middle of the goal.
   const t = 0.12;
   const wantX = lineX + atk * 26;
@@ -299,32 +319,19 @@ function aiKeeper(G, gk, dt) {
   // Dive at a shot heading for the goal they guard.
   const ballToGoal = atk > 0 ? b.vx < -240 : b.vx > 240;
   const distToLine = Math.abs(b.x - lineX);
-  if (ballToGoal && distToLine < 300 && b.z < 70 && gk.slideT <= 0) {
+  if (ballToGoal && distToLine < 340 && b.z < 70 && gk.slideT <= 0) {
     const reachY = b.y + (b.vy / (b.vx || 1)) * (lineX - b.x);
     if (Math.abs(reachY - cy) < 95) {
       gk.slideT = 0.55; // the dive
-      gk.diveY = reachY;
-      gk.vx = 0; gk.vy = Math.sign(reachY - gk.y || 1) * 300;
+      // Three dives in ten, the keeper reads it wrong and goes the other way.
+      const misread = G.rng() < 0.25;
+      gk.diveY = misread ? cy + (cy - reachY) : reachY;
+      gk.vx = 0; gk.vy = Math.sign(gk.diveY - gk.y || 1) * 360;
     }
   }
-  if (gk.slideT > 0) {
-    gk.slideT -= dt;
-    // A diving keeper with hands out: catch or parry.
-    if (Math.hypot(b.x - gk.x, b.y - (gk.diveY ?? gk.y)) < 34 && b.z < 60) {
-      if (G.rng() < 0.55) {
-        b.owner = gk; b.ownerTeam = gk.team; b.loose = false;
-        b.vx = 0; b.vy = 0; b.vz = 0; b.z = 0;
-        G.commentary.say(G, `${gk.name} gathers it safely.`);
-        G.sfx.catchBall();
-      } else {
-        const away = gk.team === 0 ? 1 : -1;
-        kickBall(G, 320, (G.rng() - 0.5) * 1.2 + (away > 0 ? 0 : Math.PI), 0.5, 0);
-        G.commentary.say(G, `${gk.name} parries it away!`);
-        G.sfx.parry();
-      }
-      gk.slideT = 0;
-    }
-  }
+  // The dive itself is resolved in updateOnePlayer's slide branch, which
+  // runs while slideT is up: aiKeeper only starts the dive.
+  if (gk.slideT <= 0) gk.diveY = undefined;
 }
 
 function moveToward(G, pl, tx, ty, speed, dt) {
@@ -352,6 +359,7 @@ function updateOnePlayer(G, pl, dt) {
   } else {
     pl.stamina = Math.min(100, pl.stamina + 6 * dt);
   }
+  if (pl.slideCd > 0) pl.slideCd -= dt;
   const tired = pl.stamina < 25;
   let speedMul = tired ? 0.76 : 1;
   if (sprinting) speedMul *= 1.42;
@@ -364,19 +372,48 @@ function updateOnePlayer(G, pl, dt) {
     pl.slideT -= dt;
     // Sliding keeps its burst, then friction bites.
     pl.vx *= (1 - 1.6 * dt); pl.vy *= (1 - 1.6 * dt);
+    // A diving keeper meets the shot with outstretched hands. One chance:
+    // if they got a hand to it they usually hold it or parry it, and if
+    // they misread the flight the ball goes past them.
+    if (pl.role === 'GK' && pl.diveY !== undefined) {
+      const b = G.ball;
+      if (!b.owner && b.z < 60 && Math.abs(b.x - pl.x) < 40 && Math.abs(b.y - pl.diveY) < 45) {
+        if (G.rng() < 0.82) {
+          if (G.rng() < 0.6) {
+            b.owner = pl; b.ownerTeam = pl.team; b.loose = false;
+            b.vx = 0; b.vy = 0; b.vz = 0; b.z = 0;
+            pl.holdT = 0;
+            G.commentary.say(G, `${pl.name} gathers it safely.`);
+            G.sfx.catchBall();
+          } else {
+            const away = pl.team === 0 ? 1 : -1;
+            // A parry clears it properly: hard and upfield, so the rebound
+            // does not drop straight back to the shooter's feet.
+            kickBall(G, 480, (G.rng() - 0.5) * 0.9 + (away > 0 ? 0 : Math.PI), 0.5, 0);
+            G.commentary.say(G, `${pl.name} parries it away!`);
+            G.sfx.parry();
+          }
+        } else {
+          G.commentary.say(G, `${pl.name} gets a hand to it but cannot hold on!`);
+        }
+        pl.slideT = 0;
+        pl.diveY = undefined;
+      }
+    }
     // Win the ball if the slide meets the carrier.
     if (b.owner && b.owner.team !== pl.team) {
       const carrier = b.owner;
       if (Math.hypot(carrier.x - pl.x, carrier.y - pl.y) < 26 && b.z < 30) {
         const behind = (pl.x - carrier.x) * Math.cos(carrier.facing) + (pl.y - carrier.y) * Math.sin(carrier.facing) < 0;
-        if (behind && G.rng() < 0.42) {
+        if (behind && G.rng() < 0.32) {
           foulCommitted(G, pl, carrier);
-        } else {
+        } else if (G.rng() < 0.65) {
           b.owner = null; b.ownerTeam = -1; b.loose = true;
           kickBall(G, 200 + G.rng() * 120, Math.atan2(pl.vy, pl.vx) + (G.rng() - 0.5), 0.15, 0);
           G.sfx.tackle();
           G.commentary.say(G, `${pl.name} slides in and wins it cleanly.`);
         }
+        // Otherwise the slide goes past and the carrier rides the challenge.
       }
     }
   } else if (isActive) {
@@ -406,10 +443,41 @@ function updateOnePlayer(G, pl, dt) {
     const weHaveIt = b.ownerTeam === pl.team;
     const oppHasIt = b.ownerTeam === 1 - pl.team;
     const distBall = Math.hypot(b.x - pl.x, b.y - pl.y);
-    if (oppHasIt && distBall < 260 && pl.role !== 'DF') {
-      // Press the carrier.
+    if (b.ownerTeam === -1) {
+      // Loose ball: only the nearest teammate chases it, the rest hold
+      // shape. Without this nobody ever goes to a loose ball and attacks
+      // die on every bobble, throw-in and kickoff (baseline sim: ~4 open
+      // shots a match, ~8s of possession per team).
+      let nearest = null, nd = 1e9;
+      for (const mate of team.players) {
+        if (!mate.onPitch || mate.sentOff) continue;
+        const d = Math.hypot(mate.x - b.x, mate.y - b.y);
+        if (d < nd) { nd = d; nearest = mate; }
+      }
+      if (nearest === pl && distBall < 220) {
+        moveToward(G, pl, b.x, b.y, pl.speed * speedMul * 0.95, dt);
+        pl.sprinting = distBall > 70;
+      } else {
+        moveToward(G, pl, tx, ty, pl.speed * speedMul * 0.85, dt);
+      }
+    } else if (oppHasIt && distBall < (pl.role === 'DF' ? 200 : 300)) {
+      // Press the carrier. Defenders join the press only when the ball is
+      // close to them, so the shape does not empty out.
       tx = b.x; ty = b.y;
       moveToward(G, pl, tx, ty, pl.speed * speedMul * 1.05, dt);
+      // Close enough to go to ground: a slide tackle, sometimes a foul.
+      // Gated by pressT (a decision every few seconds), not a per-step
+      // dice roll: at 60 steps a second even a 0.08 chance fires almost
+      // every time a presser gets close, which is how round 1 reached
+      // 50-90 fouls a match.
+      if (pl.pressT > 0) pl.pressT -= dt;
+      if (distBall < 30 && pl.slideT <= 0 && pl.slideCd <= 0 && pl.pressT <= 0) {
+        pl.pressT = 2.5 + G.rng() * 2;
+        if (G.rng() < 0.5) {
+          playerSlide(G, pl);
+          pl.slideCd = 5 + G.rng() * 3;
+        }
+      }
     } else if (weHaveIt && hasBall === false) {
       // Make a run: push up and offer a lane.
       const ahead = pl.role === 'FW' ? 90 : 30;
@@ -471,36 +539,42 @@ export function tryTrap(G) {
   const b = G.ball;
   if (b.owner || b.z > 30) return;
   const speed = Math.hypot(b.vx, b.vy);
-  if (speed > 420) return; // too hot to control first time
+  if (speed > 480) return; // too hot to control first time
+  // The single nearest player to the ball traps it. The old version walked
+  // team 0 first, so on any contested loose ball the home side always won
+  // it: baseline sim possession ran ~2:1 for Harbour Lights.
+  let best = null, bd = 1e9;
   for (const team of G.teams) {
     for (const pl of team.players) {
       if (!pl.onPitch || pl.sentOff || pl.slideT > 0 || pl.slipT > 0) continue;
-      if (Math.hypot(pl.x - b.x, pl.y - b.y) < 17) {
-        // The flagged runner takes it: offside, the flag goes up.
-        if (G.offside && pl === G.offside.player) {
-          G.offside = null;
-          G.sfx.whistle(1);
-          G.banner.show(G, 'OFFSIDE', `${pl.name} had strayed beyond the last defender`, 2.2);
-          G.commentary.say(G, `Offside! ${pl.name} was beyond the line when the ball was played.`);
-          G.setpieces.start(G, 'freekick', 1 - pl.team, { x: pl.x, y: pl.y });
-          return;
-        }
-        G.offside = null;
-        const firstTouchBad = G.rng() < (pl.stamina < 30 ? 0.22 : 0.08) && speed > 200;
-        if (firstTouchBad) {
-          // Heavy first touch in the wet: the ball bobbles away.
-          kickBall(G, 140, Math.atan2(b.vy, b.vx) + (G.rng() - 0.5) * 1.4, 0.25, 0);
-          G.commentary.say(G, `A heavy first touch from ${pl.name} in the wet.`);
-        } else {
-          b.owner = pl; b.ownerTeam = pl.team; b.loose = false;
-          b.vx = 0; b.vy = 0; b.vz = 0; b.z = 0;
-          b.lastTouch = pl.team; b.lastTouchPlayer = pl;
-          if (pl.team === 0 && !G.demo) {
-            const cur = activePlayer(G);
-            if (cur && cur !== pl) { cur.active = false; pl.active = true; }
-          }
-        }
-        return;
+      const d = Math.hypot(pl.x - b.x, pl.y - b.y);
+      if (d < 17 && d < bd) { bd = d; best = pl; }
+    }
+  }
+  if (best) {
+    const pl = best;
+    // The flagged runner takes it: offside, the flag goes up.
+    if (G.offside && pl === G.offside.player) {
+      G.offside = null;
+      G.sfx.whistle(1);
+      G.banner.show(G, 'OFFSIDE', `${pl.name} had strayed beyond the last defender`, 2.2);
+      G.commentary.say(G, `Offside! ${pl.name} was beyond the line when the ball was played.`);
+      G.setpieces.start(G, 'freekick', 1 - pl.team, { x: pl.x, y: pl.y });
+      return;
+    }
+    G.offside = null;
+    const firstTouchBad = G.rng() < (pl.stamina < 30 ? 0.22 : 0.08) && speed > 200;
+    if (firstTouchBad) {
+      // Heavy first touch in the wet: the ball bobbles away.
+      kickBall(G, 140, Math.atan2(b.vy, b.vx) + (G.rng() - 0.5) * 1.4, 0.25, 0);
+      G.commentary.say(G, `A heavy first touch from ${pl.name} in the wet.`);
+    } else {
+      b.owner = pl; b.ownerTeam = pl.team; b.loose = false;
+      b.vx = 0; b.vy = 0; b.vz = 0; b.z = 0;
+      b.lastTouch = pl.team; b.lastTouchPlayer = pl;
+      if (pl.team === 0 && !G.demo) {
+        const cur = activePlayer(G);
+        if (cur && cur !== pl) { cur.active = false; pl.active = true; }
       }
     }
   }

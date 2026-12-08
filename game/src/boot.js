@@ -210,65 +210,68 @@ function playUpdate(G, dt) {
   }
 }
 
+// One fixed step of the simulation: weather, crowd, commentary, the mode
+// machine and the ball. Rendering and input live outside this function.
+function stepGame(G, dt) {
+  G.time += dt;
+  updateWeather(G, dt);
+  updateCrowd(G, dt);
+  commentaryMod.updateCommentary(G, dt);
+  G.sfx.update();
+  G.goals.netShake = Math.max(0, G.goals.netShake - dt * 0.8);
+  G.shake = Math.max(0, G.shake - dt * 2);
+  if (G.banner.text) {
+    G.banner.t += dt;
+    if (G.banner.t >= G.banner.dur) { G.banner.text = ''; G.banner.sub = ''; }
+  }
+  switch (G.mode) {
+    case 'kickoff':
+      updateModeTimers(G, dt);
+      updatePlayers(G, dt);
+      updateBall(G, dt);
+      break;
+    case 'play':
+      playUpdate(G, dt);
+      break;
+    case 'goal':
+      updateModeTimers(G, dt);
+      updatePlayers(G, dt);
+      updateBall(G, dt);
+      break;
+    case 'goldenGoal':
+      updateModeTimers(G, dt);
+      updateBall(G, dt);
+      break;
+    case 'halftime':
+      updateModeTimers(G, dt);
+      break;
+    case 'setpiece':
+      setpiecesMod.updateSetpiece(G, dt);
+      updateBall(G, dt);
+      break;
+    case 'penalties':
+      setpiecesMod.updatePenalties(G, dt);
+      updateBall(G, dt);
+      break;
+    case 'result':
+      break;
+    default:
+      break;
+  }
+  // The attract match behind the title restarts itself when it ends.
+  if (G.titleMode && G.mode === 'result') {
+    startMatch(G);
+  }
+}
+
 let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  G.time += dt;
-  handleInput(dt);
-  if (!G.paused) {
-    updateWeather(G, dt);
-    updateCrowd(G, dt);
-    commentaryMod.updateCommentary(G, dt);
-    G.sfx.update();
-    G.goals.netShake = Math.max(0, G.goals.netShake - dt * 0.8);
-    G.shake = Math.max(0, G.shake - dt * 2);
-    if (G.banner.text) {
-      G.banner.t += dt;
-      if (G.banner.t >= G.banner.dur) { G.banner.text = ''; G.banner.sub = ''; }
-    }
-    switch (G.mode) {
-      case 'kickoff':
-        updateModeTimers(G, dt);
-        updatePlayers(G, dt);
-        updateBall(G, dt);
-        break;
-      case 'play':
-        playUpdate(G, dt);
-        break;
-      case 'goal':
-        updateModeTimers(G, dt);
-        updatePlayers(G, dt);
-        updateBall(G, dt);
-        break;
-      case 'goldenGoal':
-        updateModeTimers(G, dt);
-        updateBall(G, dt);
-        break;
-      case 'halftime':
-        updateModeTimers(G, dt);
-        break;
-      case 'setpiece':
-        setpiecesMod.updateSetpiece(G, dt);
-        updateBall(G, dt);
-        break;
-      case 'penalties':
-        setpiecesMod.updatePenalties(G, dt);
-        updateBall(G, dt);
-        break;
-      case 'result':
-        break;
-      default:
-        break;
-    }
-    // The attract match behind the title restarts itself when it ends.
-    if (G.titleMode && G.mode === 'result') {
-      startMatch(G);
-    }
-  }
-  G.controls.consumePressed();
   if (SIM) {
-    // Report the finished match in the page title for the harness to read.
+    // Simulation: no input, no rendering, thirty fixed 1/60s steps per
+    // frame, so a whole match runs in seconds whatever the frame rate.
+    for (let i = 0; i < 30; i++) stepGame(G, 1 / 60);
     if (G.mode === 'result') {
       const m = G.match;
       document.title = 'SIMRESULT ' + JSON.stringify({
@@ -278,6 +281,9 @@ function loop(now) {
       });
     }
   } else {
+    handleInput(dt);
+    if (!G.paused) stepGame(G, dt);
+    G.controls.consumePressed();
     render(G);
   }
   requestAnimationFrame(loop);

@@ -31,7 +31,7 @@ export function puddleDragAt(G, x, y) {
     const d = Math.sqrt(dx * dx + dy * dy);
     if (d < pud.r) {
       const inside = 1 - d / pud.r;
-      drag += pud.depth * G.weather.puddleScale * inside * 2.2;
+      drag += pud.depth * G.weather.puddleScale * inside * 1.7;
     }
   }
   return drag;
